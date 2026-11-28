@@ -10,10 +10,12 @@ All file reading/writing lives in workspace.py; this file is only UI.
 
 from __future__ import annotations
 
+import functools
 import html
 import inspect
 import json
 import os
+import random
 import re
 import signal
 import shutil
@@ -119,13 +121,26 @@ QUEUE_RESERVE_GB = 0.5         # always leave this much GPU memory free
 QUEUE_DEFAULT_GB = 4           # for queued jobs that don't give gpu_mem_gb
 QUEUE_INTERVAL_S = 15
 OTHER_COLOUR = "#8c8c8c"
+
+# Look: blue ink on paper. Keep these in step with [theme] in .streamlit/config.toml.
+INK = "#1d2d4f"          # text
+INK_MUTED = "#5a6f93"    # secondary text
+RULE = "#b7c8df"         # borders
+PAPER = "#f2f6fb"        # page background
+PANEL = "#f9fbfe"        # panels
+BAR = "#e6edf6"          # panel title bars (top of the gradient)
+BAR_LOW = "#d8e3f0"      # panel title bars (bottom of the gradient)
+LINK = "#2c5aa0"         # links and the selected tab
+HIGHLIGHT = "#dae6f5"    # current page in the sidebar, selected pills
+SIGNAL = "#d1342f"       # the small ■ markers
+GOOGLE_FONTS = True      # load IBM Plex Mono/Sans from Google Fonts; False = use fonts on this computer
 # ══════════════════════════════════════════════════════════════════════════
 
 PAGES: dict[str, Any] = {}  # filled in main(); used for in-app navigation
 DEMO_PATH = Path(__file__).parent / "demo_workspace"
 LOCAL_FILE = Path(__file__).parent / "local.json"  # your remembered choices; not in git
-KIND_ICONS = {"idea": "💡", "review": "📝", "notebook": "📓", "proof": "∀", "run": "📈",
-              "job": "⚙️", "rules": "📜", "file": "📄", "git": "🔀", "counterexample": "🧮",
+KIND_ICONS = {"idea": "◇", "review": "✎", "notebook": "¶", "proof": "∀", "run": "↗",
+              "job": "▸", "rules": "§", "file": "▤", "git": "±", "counterexample": "✗",
               "unverified": "∀", "lean": "∀"}
 
 
@@ -166,12 +181,14 @@ def agent_colour(name: str) -> str:
 
 
 def badge(text: str, colour: str) -> str:
-    return (f'<span style="background:{colour};color:{ink(colour)};padding:1px 8px;'
-            f'border-radius:10px;font-size:0.8em;white-space:nowrap">{html.escape(text)}</span>')
+    """A small square-cornered tag: a coloured ■, the text in ink, a tint of the colour behind."""
+    tint = f"{colour}1f" if re.fullmatch(r"#[0-9a-fA-F]{6}", colour) else "transparent"
+    return (f'<span class="v-badge" style="border-color:{colour};background:{tint}">'
+            f'<span style="color:{colour}">■</span>&nbsp;{html.escape(text)}</span>')
 
 
 def dot(text: str, colour: str) -> str:
-    return f'<span style="color:{colour}">●</span>&nbsp;{html.escape(text)}'
+    return f'<span style="color:{colour}">■</span>&nbsp;{html.escape(text)}'
 
 
 def status_badge(s: str, math: bool = False) -> str:
@@ -188,7 +205,7 @@ def job_badge(h: str) -> str:
 
 
 def muted(text: str) -> str:
-    return f'<span style="opacity:0.65">{html.escape(text)}</span>'
+    return f'<span style="color:{INK_MUTED}">{html.escape(text)}</span>'
 
 
 def html_md(s: str) -> None:
@@ -200,11 +217,10 @@ def stats(items: list[tuple[str, Any, str]]) -> None:
     items: (label, value, note); note is shown small under the value, in red."""
     cells = []
     for label, value, note in items:
-        extra = (f'<div style="font-size:0.8em;color:{JOB_COLOURS["failed"]}">{html.escape(note)}</div>'
-                 if note else "")
-        cells.append(f'<div style="min-width:88px"><div style="font-size:0.85em;opacity:0.7">{html.escape(label)}</div>'
-                     f'<div style="font-size:1.9em;font-weight:600;line-height:1.2">{html.escape(str(value))}</div>{extra}</div>')
-    html_md(f'<div style="display:flex;flex-wrap:wrap;gap:10px 36px;margin:0 0 14px">{"".join(cells)}</div>')
+        extra = f'<div class="v-stat-note">{html.escape(note)}</div>' if note else ""
+        cells.append(f'<div class="v-stat"><div class="v-stat-label">{html.escape(label)}</div>'
+                     f'<div class="v-stat-value">{html.escape(str(value))}</div>{extra}</div>')
+    html_md(f'<div class="v-stats v-mono">{"".join(cells)}</div>')
 
 
 def ago(t: datetime | float | None) -> str:
@@ -375,7 +391,7 @@ def live(body: Callable[[Workspace], None]) -> None:
             return
         body(w)
         if w.warnings:
-            with st.expander(f"⚠️ {len(w.warnings)} file(s) could not be read"):
+            with st.expander(f"⚠️ {len(w.warnings)} file(s) couldn't be read"):
                 for msg in w.warnings:
                     st.text(msg)
 
@@ -564,9 +580,334 @@ def build_inbox(w: Workspace) -> list[dict]:
     return items
 
 
+# ══════════════════════════════════════════════════════════════════════════
+# Look and guide
+# ══════════════════════════════════════════════════════════════════════════
+# key: (title, what the page is for, how to use it). Titles are also the sidebar names.
+PAGE_INFO: dict[str, tuple[str, str, list[str]]] = {
+    "guide": ("start here", "What Vera is, a five-minute tour, and what every label means.", []),
+    "overview": ("overview", "What's waiting on you, and what changed recently.", [
+        "**Needs me** lists only things that wait on you: ideas to approve, broken reviews, failed or "
+        "stalled jobs, claimed counterexamples, and proofs called \"proved\" that Lean hasn't checked.",
+        f"**Approve** moves an idea to *{APPROVE_TO}* and **Park** to *{PARK_TO}*. "
+        "Both are written to the idea's file and logged in the notebook.",
+        "**Recent activity** merges notebook entries, reviews, runs, jobs and git commits, newest first.",
+    ]),
+    "ideas": ("ideas", "Every claim being worked on, in a column for each status.", [
+        "Narrow the board with **Filter**, **Proposed by** and **Tags**. "
+        "**Columns** hides statuses you don't need, and **Show** splits experiments from maths.",
+        "**Open** on a card shows its runs, reviews, evidence and Lean status, "
+        "and has buttons to move it to another status.",
+        "**[+ new idea]** writes a markdown file into `ideas/`, as if an agent had proposed it.",
+    ]),
+    "notebook": ("notebook", "The lab notebook every model and you write in.", [
+        "Pick one or more **Model** and **Kind** pills to filter, or type in **Contains**.",
+        "**[+ add an entry]** appends to `notebook.md` under your name. "
+        "`[[idea-id]]` links to an idea.",
+    ]),
+    "results": ("results", "Did the experiment work, and is the difference bigger than seed noise?", [
+        "**Agents** and **Ideas** at the top filter every tab.",
+        "**Seeds & noise** shows each config's mean with a 95% confidence interval, warns below 3 seeds, "
+        "and runs a Welch test between any two configs.",
+        "**Sweeps & ablations** shows which hyperparameters matter. **Predictions** scores the guesses "
+        "agents wrote before running. **Training curves** updates while runs are going.",
+    ]),
+    "jobs": ("jobs & gpu", "What's running on the GPU, what's queued, and the logs.", [
+        "**Start queue** starts queued jobs, in priority order, when the GPU has room. "
+        "It keeps going after you close Vera.",
+        f"A job is **stalled** when its log has been quiet for {STALL_MINUTES} minutes.",
+        "The queue runs each job's command on this computer. Only start it for workspaces you trust.",
+    ]),
+    "proofs": ("lean & proofs", "Which theorems Lean has actually checked, and what each proof relies on.", [
+        "**Verify with Lean** runs `lake build` and `#print axioms` in the background. "
+        "It needs Lean installed. Without it you still see which proofs contain `sorry`.",
+        "*verified* means the build passed and the proof uses only the standard axioms. "
+        "*modulo* means it relies on a lemma that still has a `sorry`.",
+        "**Dependency graph** shows the lemmas under any theorem.",
+    ]),
+    "graph": ("graph", "Ideas, reviews, runs and theorems as one map.", [
+        "Click any box to open it. Toggle **Reviews** and **Runs**, or pick **Statuses**, to thin it out.",
+    ]),
+    "search": ("search", "Find anything in ideas, reviews, the notebook, proofs and job logs.", [
+        "Type plain words, or turn on **Regex** for patterns. **In** limits where it looks.",
+    ]),
+    "spend": ("spend", "What each model has cost, per day.", [
+        "Reads `usage.jsonl` in the workspace. It's optional: models append a line per session.",
+    ]),
+    "rules": ("agent rules", "What your AI agents are told, and whether it's up to date.", [
+        "**Update agent instructions** writes Vera's section into `AGENTS.md` and installs the skills. "
+        "Run it after updating Vera.",
+        "If a page stays empty, this is the first place to look: "
+        "the models only show up in Vera if they write in the formats it reads.",
+    ]),
+}
+NAV_SECTIONS = {"start": ["guide", "overview"], "research": ["ideas", "notebook", "graph", "search"],
+                "experiments": ["results", "jobs", "spend"], "maths": ["proofs"], "setup": ["rules"]}
+
+
+def theme_css() -> str:
+    fonts = ("@import url('https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600;700"
+             "&family=IBM+Plex+Sans:wght@400;500;600&display=swap');" if GOOGLE_FONTS else "")
+    buttons = "[data-testid^='stBaseButton-{0}'],[kind^='{0}']"
+    return fonts + f"""
+:root {{
+  --v-ink:{INK}; --v-muted:{INK_MUTED}; --v-rule:{RULE}; --v-paper:{PAPER}; --v-panel:{PANEL};
+  --v-bar:{BAR}; --v-bar-low:{BAR_LOW}; --v-link:{LINK}; --v-hi:{HIGHLIGHT}; --v-signal:{SIGNAL};
+  --v-mono:'IBM Plex Mono',ui-monospace,SFMono-Regular,Menlo,Consolas,'Source Code Pro',monospace;
+  --v-sans:'IBM Plex Sans',system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;
+}}
+.stApp {{ background:var(--v-paper); color:var(--v-ink); }}
+[data-testid="stHeader"] {{ background:transparent; }}
+[data-testid="stMainBlockContainer"] {{ padding-top:3.2rem; padding-bottom:4rem; }}
+
+/* Reading text in sans; the interface in mono. */
+[data-testid="stMain"] [data-testid="stMarkdownContainer"] :is(p,li,td,th,blockquote) {{ font-family:var(--v-sans); }}
+.stApp :is(h1,h2,h3,h4,h5,h6,button,input,textarea,summary,label),
+.stApp :is(button,summary,label) p, [data-testid="stWidgetLabel"] p,
+[data-testid="stCaptionContainer"], [data-testid="stCaptionContainer"] *,
+[data-baseweb="select"] *, [data-baseweb="tag"] *, .stApp [role="tab"] p, [data-baseweb="popover"] li,
+[data-testid="stSidebar"] :is(p,span,a,div,li,code):not([data-testid="stIconMaterial"]),
+[data-testid="stPageLink"] p, [data-testid="stToast"] p, .v-mono, .v-mono * {{
+  font-family:var(--v-mono) !important;
+}}
+.stApp a {{ color:var(--v-link); }}
+
+/* Headings: page titles big and bold; section titles as panel bars. */
+.stApp h1 {{ font-weight:700; font-size:2.05rem; letter-spacing:-0.02em; line-height:1.15;
+  color:var(--v-ink); padding:0.2rem 0 0.15rem; }}
+.stApp h2 {{ font-size:1.3rem; font-weight:600; }}
+[data-testid="stMain"] h3 {{ font-size:0.92rem; font-weight:600; line-height:1.4; text-transform:lowercase;
+  color:var(--v-ink); background:linear-gradient(var(--v-bar),var(--v-bar-low));
+  border:1px solid var(--v-rule); border-radius:2px; padding:0.3rem 0.65rem; margin:0.5rem 0 0.35rem; }}
+[data-testid="stMain"] h3::before {{ content:"⋮"; color:var(--v-muted); margin-right:0.55rem; }}
+.v-blurb {{ font-size:0.86rem; color:var(--v-muted); margin:-0.4rem 0 0.8rem; }}
+
+/* Labels, buttons, tabs: lowercase, like the rest of the chrome. */
+[data-testid="stWidgetLabel"] p, .stApp [role="tab"] p,
+.stApp button:is({buttons.format('secondary')},{buttons.format('primary')},{buttons.format('tertiary')}) p {{
+  text-transform:lowercase;
+}}
+[data-testid="stWidgetLabel"] p {{ color:var(--v-muted); font-size:0.82rem; }}
+
+.stApp button:is({buttons.format('secondary')}) {{
+  background:linear-gradient(#fdfeff,#e8eff8); border:1px solid var(--v-rule); color:var(--v-ink);
+  border-radius:2px; box-shadow:inset 0 1px 0 #fff;
+}}
+.stApp button:is({buttons.format('secondary')}):hover {{ border-color:var(--v-link); color:var(--v-link); }}
+.stApp button:is({buttons.format('primary')}) {{
+  background:var(--v-ink); border:1px solid var(--v-ink); color:#fff; border-radius:2px;
+}}
+.stApp button:is({buttons.format('primary')}):hover {{ background:var(--v-link); border-color:var(--v-link); }}
+.stApp button:is({buttons.format('primary')}):disabled {{ background:var(--v-ink); color:#fff; opacity:0.85; }}
+.stApp button:is({buttons.format('tertiary')}) {{ color:var(--v-link); }}
+.stApp [data-testid="stButtonGroup"] button {{ border-radius:2px; border-color:var(--v-rule); background:var(--v-panel); }}
+.stApp [data-testid="stButtonGroup"] button:is([aria-pressed="true"],[aria-checked="true"],[data-selected="true"],[kind$='Active']) {{
+  background:var(--v-hi); border-color:var(--v-link); color:var(--v-ink);
+}}
+
+/* Inputs */
+.stApp [data-baseweb="input"], .stApp [data-baseweb="textarea"], .stApp [data-baseweb="select"] > div {{
+  border-radius:2px; background:#fbfdff;
+}}
+
+/* Tabs as folder tabs */
+.stApp [role="tablist"] {{ gap:0; border-bottom:1px solid var(--v-rule); }}
+.stApp [role="tab"] {{ padding:0.35rem 0.9rem; margin:0 0 -1px; height:auto; background:transparent;
+  border:1px solid transparent; border-bottom:none; border-radius:3px 3px 0 0; }}
+.stApp [role="tab"] p {{ color:var(--v-muted); font-size:0.86rem; }}
+.stApp [role="tab"]:hover p {{ color:var(--v-link); }}
+.stApp [role="tab"][aria-selected="true"] {{ background:var(--v-panel); border-color:var(--v-rule);
+  box-shadow:inset 0 2px 0 var(--v-link); }}
+.stApp [role="tab"][aria-selected="true"] p {{ color:var(--v-ink); font-weight:600; }}
+.stApp :is([data-baseweb="tab-highlight"],[data-baseweb="tab-border"],.react-aria-SelectionIndicator) {{ display:none; }}
+
+/* Expanders as panels with a title bar */
+[data-testid="stExpander"] details {{ border:1px solid var(--v-rule); border-radius:2px; background:var(--v-panel); overflow:hidden; }}
+[data-testid="stExpander"] summary {{ background:linear-gradient(var(--v-bar),var(--v-bar-low)); padding:0.4rem 0.7rem; }}
+[data-testid="stExpander"] details[open] > summary {{ border-bottom:1px solid var(--v-rule); }}
+[data-testid="stExpander"] summary p {{ font-weight:600; font-size:0.88rem; }}
+[data-testid="stExpander"] summary:hover p {{ color:var(--v-link); }}
+
+/* Sidebar */
+[data-testid="stSidebar"] {{ background:#e9f0f8; border-right:1px solid var(--v-rule); }}
+[data-testid="stSidebarNavLink"] {{ border-radius:2px; }}
+[data-testid="stSidebarNavLink"] p {{ color:var(--v-ink); font-size:0.88rem; }}
+[data-testid="stSidebarNavLink"][aria-current="page"] {{ background:var(--v-hi); box-shadow:inset 2px 0 0 var(--v-link); }}
+[data-testid="stSidebarNavLink"] [data-testid="stIconMaterial"] {{ color:var(--v-muted); }}
+[data-testid="stNavSectionHeader"] {{ font-family:var(--v-mono) !important; font-size:0.72rem !important;
+  color:var(--v-muted) !important; text-transform:lowercase; letter-spacing:0.02em; }}
+[data-testid="stNavSectionHeader"]::before {{ content:"// "; }}
+
+/* Vera's own pieces */
+.v-badge {{ font-family:var(--v-mono) !important; font-size:0.76em; padding:0 0.4em; border:1px solid;
+  border-radius:2px; color:var(--v-ink); white-space:nowrap; }}
+.v-sq {{ color:var(--v-signal); }}
+.v-topbar {{ display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:0.2rem 1rem;
+  font-size:0.8rem; color:var(--v-ink); background:linear-gradient(#f8fbff,#e3ebf5);
+  border:1px solid var(--v-rule); border-radius:2px; padding:0.3rem 0.7rem; margin:0 0 0.8rem; }}
+.v-topbar b {{ font-weight:600; }}
+.v-topbar .v-dim {{ color:var(--v-muted); }}
+.v-bar {{ font-size:0.85rem; font-weight:600; background:linear-gradient(var(--v-bar),var(--v-bar-low));
+  border:1px solid var(--v-rule); border-radius:2px; padding:0.25rem 0.6rem; margin:0.4rem 0 0.5rem; }}
+.v-stats {{ display:flex; flex-wrap:wrap; border:1px solid var(--v-rule); border-radius:2px;
+  background:var(--v-panel); margin:0 0 0.9rem; }}
+.v-stat {{ flex:1 1 7.5rem; padding:0.45rem 0.85rem; border-right:1px dotted var(--v-rule); }}
+.v-stat:last-child {{ border-right:none; }}
+.v-stat-label {{ font-size:0.74rem; color:var(--v-muted); text-transform:lowercase; }}
+.v-stat-value {{ font-size:1.55rem; font-weight:600; line-height:1.25; color:var(--v-ink); }}
+.v-stat-note {{ font-size:0.74rem; color:var(--v-signal); }}
+.v-banner {{ position:relative; height:86px; overflow:hidden; margin:0.1rem 0 1rem;
+  border:1px solid var(--v-rule); border-radius:2px; background:var(--v-panel); }}
+.v-banner svg {{ position:absolute; inset:0; width:100%; height:100%; }}
+.v-readout {{ position:absolute; font-size:0.68rem; letter-spacing:0.04em; color:var(--v-ink); }}
+.v-readout.v-left {{ left:1.6rem; bottom:0.5rem; background:var(--v-panel); border:1px solid var(--v-rule); padding:0 0.4rem; }}
+.v-readout.v-right {{ right:1.6rem; top:0.45rem; background:var(--v-panel); padding:0 0.3rem; }}
+.v-corner {{ position:absolute; font-size:0.8rem; line-height:1; color:var(--v-ink); }}
+.v-step {{ font-family:var(--v-mono); color:var(--v-muted); margin-right:0.4rem; }}
+@media (max-width: 640px) {{
+  .stApp h1 {{ font-size:1.6rem; }}
+  .v-banner {{ height:64px; }}
+  .v-readout.v-right {{ display:none; }}
+}}
+"""
+
+
+def top_bar() -> None:
+    """The strip above every page: which workspace, and whether it's refreshing on its own."""
+    ss = st.session_state
+    name = Path(ss.ws_path).name if ss.ws_path else "no workspace"
+    state = (f'<span class="v-sq">■</span> live · {ss.refresh}s' if ss.live
+             else '<span class="v-dim">□ paused</span>')
+    html_md(f'<style>{theme_css()}</style>'
+            f'<div class="v-topbar v-mono"><span>▣ <b>vera</b> &nbsp;{state}</span>'
+            f'<span><span class="v-dim">workspace</span> {html.escape(name)}</span></div>')
+
+
+@functools.lru_cache(maxsize=4)
+def halftone_svg(seed: int, width: int = 1200, height: int = 86) -> str:
+    """Clouds drawn as halftone dots over a dotted horizon."""
+    rng = random.Random(seed)
+    clouds = [(rng.uniform(0.04, 0.96) * width, rng.uniform(0.25, 0.55) * height,
+               rng.uniform(50, 120), rng.uniform(10, 18)) for _ in range(7)]
+    step, dots = 5, []
+    for row, y in enumerate(range(4, height - 14, step)):
+        for x in range((row % 2) * step // 2, width, step):
+            v = max((1 - ((x - cx) / rx) ** 2 - ((y - cy) / ry) ** 2 for cx, cy, rx, ry in clouds), default=0)
+            if v > 0.04:
+                dots.append(f'<circle cx="{x}" cy="{y}" r="{0.45 + 1.75 * v ** 0.8:.2f}"/>')
+    horizon = height - 18
+    return (f'<svg viewBox="0 0 {width} {height}" preserveAspectRatio="xMidYMid slice" aria-hidden="true">'
+            f'<g fill="{INK}">{"".join(dots)}</g>'
+            f'<line x1="0" y1="{horizon}" x2="{width}" y2="{horizon}" stroke="{INK}" stroke-width="1.6" '
+            f'stroke-dasharray="1.6 4.4"/>'
+            f'<line x1="0" y1="{horizon + 6}" x2="{width}" y2="{horizon + 6}" stroke="{RULE}" stroke-width="1" '
+            f'stroke-dasharray="1 3"/></svg>')
+
+
+def banner(left: str, right: str, seed: int = 7) -> None:
+    corners = "".join(f'<span class="v-corner" style="{pos}">⊞</span>'
+                      for pos in ("left:4px;top:4px", "right:4px;top:4px", "left:4px;bottom:4px", "right:4px;bottom:4px"))
+    html_md(f'<div class="v-banner v-mono">{halftone_svg(seed)}{corners}'
+            f'<span class="v-readout v-left">{html.escape(left)}</span>'
+            f'<span class="v-readout v-right"><span class="v-sq">■</span> {html.escape(right)}</span></div>')
+
+
+def page_header(key: str) -> None:
+    """Title, one line on what the page is for, and a folded 'how to use this page'."""
+    title, blurb, tips = PAGE_INFO[key]
+    st.title(title)
+    html_md(f'<div class="v-blurb v-mono">{html.escape(blurb)}</div>')
+    if tips:
+        with st.expander("how to use this page"):
+            st.markdown("\n".join(f"- {t}" for t in tips))
+            st.page_link(PAGES["guide"], label="the full guide", icon=":material/menu_book:")
+
+
+def page_guide() -> None:
+    page_header("guide")
+    st.session_state["_seen_guide"] = True
+    banner("2-minute read", datetime.now().strftime("%Y.%m.%d"), seed=11)
+    st.markdown(
+        "Vera is a dashboard for a research folder that you share with AI models (Claude, GPT and Gemini). "
+        "The models write ideas, reviews, notebook entries, results and Lean proofs into that folder as plain files. "
+        "Vera reads them, refreshes while you watch, and shows which results actually hold up. "
+        "It only changes your files when you click a button that says so.")
+
+    st.subheader("first five minutes")
+    steps = [
+        ("Check the workspace", "The sidebar shows which folder Vera is reading. Change it there if it's wrong, "
+         "or try the demo workspace first.", None),
+        ("Tell the models about Vera", "On **agent rules**, click **Update agent instructions**. The models then write "
+         "in the formats Vera reads, and get its research skills.", "rules"),
+        ("See what needs you", "**overview** lists the things waiting on you, with buttons to deal with each.", "overview"),
+        ("Approve or park ideas", "**ideas** is a board of every claim. Open one to see its evidence and move it on.", "ideas"),
+        ("Check the evidence", "**results** tells you if an experiment beat seed noise. **lean & proofs** tells you if "
+         "Lean has checked a proof.", "results"),
+    ]
+    for n, (head, text, key) in enumerate(steps, 1):
+        with st.container(border=True):
+            c1, c2 = st.columns([4, 1], vertical_alignment="center")
+            c1.markdown(f'<span class="v-step">{n}/5</span> **{head}**  \n{text}', unsafe_allow_html=True)
+            if key:
+                c2.page_link(PAGES[key], label=PAGE_INFO[key][0], icon=":material/arrow_forward:")
+
+    st.subheader("where to find things")
+    questions = [
+        ("What do I need to deal with?", "overview"), ("What are the models working on?", "ideas"),
+        ("What did a model try, and why?", "notebook"), ("Did an experiment work?", "results"),
+        ("Is a difference real or just seed noise?", "results"), ("Is a training run stuck?", "jobs"),
+        ("Has Lean checked this proof?", "proofs"), ("How do the ideas connect?", "graph"),
+        ("Where did someone mention X?", "search"), ("How much have the models cost?", "spend"),
+        ("Why isn't a model showing up?", "rules"),
+    ]
+    cols = st.columns(2, gap="medium")
+    for n, (q, key) in enumerate(questions):
+        with cols[n % 2]:
+            st.page_link(PAGES[key], label=f"{q}  →  {PAGE_INFO[key][0]}")
+
+    st.subheader("what the labels mean")
+    idea_meaning = {"proposed": "suggested, waiting for you to approve", "testing": "approved and being worked on",
+                    "supported": "the evidence (or proof) holds", "refuted": "the evidence (or a counterexample) says no",
+                    "parked": "on hold"}
+    verdict_meaning = {"holds": "the reviewer found no problems", "needs-work": "fixable problems",
+                       "broken": "a serious flaw: it lands in Needs me"}
+    job_meaning = {"queued": "waiting for the GPU", "running": "its log is still being written",
+                   "stalled": f"its log has been quiet for {STALL_MINUTES} min", "failed": "ended with an error",
+                   "done": "finished", "cancelled": "stopped by you"}
+    lean_order = ["verified", "proved", "stale", "modulo", "sorry", "axioms", "build-failed", "missing"]
+
+    def legend(rows: list[tuple[str, str]]) -> None:
+        html_md("<br>".join(f"{b} &nbsp;{html.escape(text)}" for b, text in rows))
+
+    c1, c2 = st.columns(2, gap="large")
+    with c1:
+        st.markdown("**Ideas**")
+        legend([(status_badge(s), idea_meaning.get(s, "")) for s in STATUSES])
+        st.caption("Maths ideas show proposed / in progress / proved / disproved instead.")
+        st.markdown("**Reviews**")
+        legend([(verdict_badge(v), verdict_meaning.get(v, "")) for v in VERDICTS])
+        st.markdown("**Jobs**")
+        legend([(job_badge(h), job_meaning[h]) for h in job_meaning])
+    with c2:
+        st.markdown("**Lean**")
+        legend([(badge(s, LEAN_STATE_COLOURS.get(s, OTHER_COLOUR)), leanmod.STATE_LABELS[s][1])
+                for s in lean_order if s in leanmod.STATE_LABELS])
+        st.caption("Only *verified* means Lean itself checked it: the build passed and the proof uses "
+                   "nothing beyond the standard axioms.")
+
+    st.subheader("good to know")
+    st.markdown(
+        "- **Live refresh** (sidebar) re-reads the folder every few seconds. Turn it off while you're typing a long note.\n"
+        "- Every page has a **how to use this page** panel under its title.\n"
+        "- On a phone: start Vera with `python3 launch.py --phone` and open the address it prints (needs Tailscale).\n"
+        "- Everything Vera shows is a plain file in your workspace, so you can always open the file itself.")
+
+
 def page_overview() -> None:
     show_flash()
-    st.title("Overview")
+    page_header("overview")
+    if not st.session_state.get("_seen_guide"):
+        st.page_link(PAGES["guide"], label="New here? Read the 2-minute guide", icon=":material/help:")
     live(overview_body)
 
 
@@ -583,6 +924,9 @@ def overview_body(w: Workspace) -> None:
     today = pd.Timestamp(datetime.now().date())
     spend_today = float(usage.loc[usage["day"] == today, "cost_usd"].sum()) if not usage.empty else None
 
+    when = datetime.now().strftime("%H:%M:%S")
+    banner(f"refreshed {when}" + (f" · every {st.session_state.refresh}s" if st.session_state.live else ""),
+           f"{len(inbox)} waiting on you // {datetime.now():%Y.%m.%d}")
     stats([
         ("Needs me", len(inbox), ""),
         ("Ideas", len(ideas), ""),
@@ -591,8 +935,7 @@ def overview_body(w: Workspace) -> None:
         ("sorry/admit", holes, ""),
         ("Spend today", f"${spend_today:,.2f}" if spend_today is not None else "–", ""),
     ])
-    html_md(" ".join(f"{status_badge(s)}&nbsp;{counts.get(s, 0)}" for s in STATUSES)
-            + f" &nbsp; {muted('refreshed ' + datetime.now().strftime('%H:%M:%S'))}")
+    html_md(" &nbsp;".join(f"{status_badge(s)}&nbsp;{counts.get(s, 0)}" for s in STATUSES))
     st.write("")
 
     left, right = st.columns([3, 2], gap="large")
@@ -667,8 +1010,8 @@ def page_ideas() -> None:
     if selected:
         live(lambda w: idea_detail(w, selected))
         return
-    st.title("Ideas")
-    with st.expander("➕ New idea"):
+    page_header("ideas")
+    with st.expander("[+ new idea]"):
         new_idea_form()
     w0 = current_ws()
     ideas = w0.ideas if w0.exists() else []
@@ -869,7 +1212,7 @@ def math_panel(w: Workspace, idea: Idea) -> None:
         st.caption(why)
         d = project.find(name)
         if d:
-            with st.expander(f"Lean statement ({d.file}:{d.line})"):
+            with st.expander(f"lean statement · {d.file}:{d.line}"):
                 st.code(d.statement, language=None)
     if rows and idea.status == "supported" and formal_summary(rows)[0] != "verified":
         st.warning("This is marked proved, but Lean hasn't verified it.", icon="⚠️")
@@ -891,8 +1234,8 @@ def math_panel(w: Workspace, idea: Idea) -> None:
 # ══════════════════════════════════════════════════════════════════════════
 def page_notebook() -> None:
     show_flash()
-    st.title("Notebook")
-    with st.expander(f"✍️ Add an entry as **{ME}**"):
+    page_header("notebook")
+    with st.expander(f"[+ add an entry as {ME}]"):
         with st.form("note", clear_on_submit=True):
             c1, c2 = st.columns(2)
             kind = c1.selectbox("Kind", NOTEBOOK_KINDS)
@@ -943,7 +1286,7 @@ def notebook_feed(w: Workspace, models: list[str], kinds: list[str], q: str, new
 def page_results() -> None:
     apply_goto("results")
     show_flash()
-    st.title("Results")
+    page_header("results")
     w0 = current_ws()
     if not w0.exists():
         live(lambda w: None)
@@ -1383,7 +1726,7 @@ HEALTH_ORDER = {"stalled": 0, "failed": 1, "running": 2, "queued": 3, "done": 4}
 def page_jobs() -> None:
     apply_goto("jobs")
     show_flash()
-    st.title("Jobs")
+    page_header("jobs")
     live(jobs_table)
     st.subheader("Queue")
     live(queue_panel)
@@ -1600,7 +1943,7 @@ PROOF_STATES = ["verified", "stale", "proved", "axioms", "modulo", "sorry", "bui
 def page_proofs() -> None:
     apply_goto("proofs")
     show_flash()
-    st.title("Lean & proofs")
+    page_header("proofs")
     live(lean_overview)
     w0 = current_ws()
     if not w0.exists():
@@ -1790,7 +2133,7 @@ def proof_view(w: Workspace, rel: str, closable: bool = False) -> None:
 # ══════════════════════════════════════════════════════════════════════════
 def page_graph() -> None:
     show_flash()
-    st.title("Graph")
+    page_header("graph")
     c1, c2, c3, c4 = st.columns(4)
     show_reviews = c1.toggle("Reviews", value=True, key="g_reviews")
     show_runs = c2.toggle("Runs", value=True, key="g_runs")
@@ -1878,7 +2221,7 @@ def graph(w: Workspace, show_reviews: bool, show_runs: bool, max_runs: int, dire
     st.caption("Boxes are ideas (colour = status), notes are reviews, ovals are runs (colour = agent). "
                "Dashed arrows are [[wikilinks]]. Click a node to open it. "
                f"refreshed {datetime.now():%H:%M:%S}")
-    with st.expander("DOT source"):
+    with st.expander("dot source"):
         st.code(dot_src, language="dot")
 
 
@@ -1890,7 +2233,7 @@ SEARCH_KINDS = ["idea", "review", "notebook", "run", "job", "proof", "rules"]
 
 def page_search() -> None:
     show_flash()
-    st.title("Search")
+    page_header("search")
     q = st.text_input("Search everything", key="search_q", placeholder="e.g. ECE, OOM, sorry, lottery")
     c1, c2 = st.columns([1, 4], vertical_alignment="center")
     regex = c1.toggle("Regex", key="search_regex")
@@ -1943,7 +2286,7 @@ def search_results(w: Workspace, q: str, regex: bool, kinds: list[str]) -> None:
 # ══════════════════════════════════════════════════════════════════════════
 def page_spend() -> None:
     show_flash()
-    st.title("Spend")
+    page_header("spend")
     c1, c2 = st.columns(2)
     window = c1.segmented_control("Range", ["7 days", "14 days", "30 days", "All"], default="14 days",
                                   key="spend_range") or "14 days"
@@ -1997,7 +2340,7 @@ def spend(w: Workspace, window: str, measure: str) -> None:
 # ══════════════════════════════════════════════════════════════════════════
 def page_rules() -> None:
     show_flash()
-    st.title("Rules")
+    page_header("rules")
     live(rules_body)
 
 
@@ -2035,7 +2378,7 @@ def rules_body(w: Workspace) -> None:
                    "missing CLAUDE.md / GEMINI.md / GPT.md to it, and installs the research skills into skills/ "
                    "(linked from .claude/skills). Files and skills you edited are left alone.")
     if skills:
-        with st.expander("Read the skills"):
+        with st.expander("read the skills"):
             for sk in setup_agents.skill_list():
                 installed = w.path("skills", sk["name"], "SKILL.md")
                 src = installed if installed.is_file() else sk["dir"] / "SKILL.md"
@@ -2134,13 +2477,13 @@ def default_workspace() -> str:
 
 def sidebar() -> None:
     with st.sidebar:
-        st.markdown("**Vera** · :gray[research lab]")
-        st.toggle("Live refresh", key="live")
+        html_md('<div class="v-bar v-mono">⋮ settings</div>')
+        st.toggle("Live refresh", key="live", help="Re-read the workspace every few seconds.")
         choices = sorted(set(REFRESH_CHOICES) | {REFRESH_SECONDS})
         st.select_slider("Refresh every", choices, key="refresh", format_func=lambda s: f"{s}s",
                          disabled=not st.session_state.live)
-        st.caption(f"Workspace: `{st.session_state.ws_path or 'none chosen'}`")
-        with st.expander("Change workspace"):
+        st.caption(f"workspace `{st.session_state.ws_path or 'none chosen'}`")
+        with st.expander("change workspace"):
             new = st.text_input("Path", value=st.session_state.ws_path, key="ws_input")
             if st.button("Open", key="ws_open"):
                 if Path(new).expanduser().is_dir():
@@ -2159,23 +2502,23 @@ def main() -> None:
     ss.setdefault("live", LIVE_BY_DEFAULT)
     ss.setdefault("refresh", REFRESH_SECONDS)
     ss.setdefault("ws_path", default_workspace())
-    PAGES.update({
-        "overview": st.Page(page_overview, title="Overview", icon=":material/dashboard:", default=True),
-        "ideas": st.Page(page_ideas, title="Ideas", icon=":material/lightbulb:", url_path="ideas"),
-        "notebook": st.Page(page_notebook, title="Notebook", icon=":material/menu_book:", url_path="notebook"),
-        "results": st.Page(page_results, title="Results", icon=":material/monitoring:", url_path="results"),
-        "jobs": st.Page(page_jobs, title="Jobs & GPU", icon=":material/memory:", url_path="jobs"),
-        "proofs": st.Page(page_proofs, title="Lean & proofs", icon=":material/function:", url_path="proofs"),
-        "graph": st.Page(page_graph, title="Graph", icon=":material/hub:", url_path="graph"),
-        "search": st.Page(page_search, title="Search", icon=":material/search:", url_path="search"),
-        "spend": st.Page(page_spend, title="Spend", icon=":material/payments:", url_path="spend"),
-        "rules": st.Page(page_rules, title="Rules", icon=":material/gavel:", url_path="rules"),
-    })
-    nav = st.navigation(list(PAGES.values()))
+    pages = {  # key: (function, icon, url path)
+        "guide": (page_guide, "menu_book", "guide"), "overview": (page_overview, "dashboard", None),
+        "ideas": (page_ideas, "lightbulb", "ideas"), "notebook": (page_notebook, "edit_note", "notebook"),
+        "graph": (page_graph, "hub", "graph"), "search": (page_search, "search", "search"),
+        "results": (page_results, "monitoring", "results"), "jobs": (page_jobs, "memory", "jobs"),
+        "spend": (page_spend, "payments", "spend"), "proofs": (page_proofs, "function", "proofs"),
+        "rules": (page_rules, "gavel", "rules"),
+    }
+    for key, (fn, icon, path) in pages.items():
+        extra = {"url_path": path} if path else {"default": True}
+        PAGES[key] = st.Page(fn, title=PAGE_INFO[key][0], icon=f":material/{icon}:", **extra)
+    nav = st.navigation({section: [PAGES[k] for k in keys] for section, keys in NAV_SECTIONS.items()})
     target = st.query_params.get("open")
     route = open_target(current_ws(), target) if target else None
     if route:  # a link made by link_for(): open that page with those params
         goto(route[0], **route[1])
+    top_bar()
     sidebar()
     nav.run()
 

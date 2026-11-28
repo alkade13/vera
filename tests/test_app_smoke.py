@@ -30,7 +30,7 @@ def test_overview_renders(demo):
     at.session_state["live"] = False
     at.run()
     assert not at.exception, [e.value for e in at.exception]
-    assert [t.value for t in at.title] == ["Overview"]
+    assert [t.value for t in at.title] == ["overview"]
     text = " ".join(m.value for m in at.markdown)
     assert "Needs me" in text and "claims a counterexample" in text  # the demo's inbox
 

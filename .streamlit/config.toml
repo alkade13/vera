@@ -4,8 +4,20 @@ gatherUsageStats = false
 [server]
 headless = true
 # Only this computer can connect. To reach it from your phone, use launch.py --phone
-# or tailscale serve (see README); never bind to 0.0.0.0 on an untrusted network.
+# or tailscale serve; never bind to 0.0.0.0 on an untrusted network.
 address = "127.0.0.1"
 
 [client]
 toolbarMode = "minimal"
+
+# Blue ink on paper. Keep in step with the "Look" settings in app.py.
+[theme]
+base = "light"
+primaryColor = "#2c5aa0"
+backgroundColor = "#f2f6fb"
+secondaryBackgroundColor = "#e6edf6"
+textColor = "#1d2d4f"
+font = "monospace"
+# The two below need a recent Streamlit; older versions print a warning and ignore them.
+borderColor = "#b7c8df"
+baseRadius = "0.15rem"
