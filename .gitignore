@@ -1,0 +1,5 @@
+.pytest_cache/
+__pycache__/
+.venv/
+local.json
+demo_workspace/

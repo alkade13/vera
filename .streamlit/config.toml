@@ -1,0 +1,11 @@
+[browser]
+gatherUsageStats = false
+
+[server]
+headless = true
+# Only this computer can connect. To reach it from your phone, use launch.py --phone
+# or tailscale serve (see README); never bind to 0.0.0.0 on an untrusted network.
+address = "127.0.0.1"
+
+[client]
+toolbarMode = "minimal"

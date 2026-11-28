@@ -1,0 +1,30 @@
+name: tests
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - python: "3.9"
+            streamlit: "streamlit==1.40.0"   # the oldest supported version
+          - python: "3.12"
+            streamlit: "streamlit"           # the newest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Install
+        run: |
+          pip install -r requirements.txt pytest pyflakes
+          pip install --upgrade "${{ matrix.streamlit }}"
+      - name: Lint
+        run: python -m pyflakes *.py tests/*.py
+      - name: Tests
+        run: python -m pytest -q
