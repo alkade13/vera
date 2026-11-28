@@ -137,8 +137,10 @@ GOOGLE_FONTS = True      # load IBM Plex Mono/Sans from Google Fonts; False = us
 # ══════════════════════════════════════════════════════════════════════════
 
 PAGES: dict[str, Any] = {}  # filled in main(); used for in-app navigation
-DEMO_PATH = Path(__file__).parent / "demo_workspace"
-LOCAL_FILE = Path(__file__).parent / "local.json"  # your remembered choices; not in git
+# Where Vera keeps its own files: next to this file, or a per-user folder for the packaged app.
+DATA_DIR = Path(os.environ.get("VERA_DATA_DIR") or Path(__file__).parent)
+DEMO_PATH = DATA_DIR / "demo_workspace"
+LOCAL_FILE = DATA_DIR / "local.json"  # your remembered choices; not in git
 KIND_ICONS = {"idea": "◇", "review": "✎", "notebook": "¶", "proof": "∀", "run": "↗",
               "job": "▸", "rules": "§", "file": "▤", "git": "±", "counterexample": "✗",
               "unverified": "∀", "lean": "∀"}

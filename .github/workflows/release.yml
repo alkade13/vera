@@ -1,0 +1,63 @@
+name: windows app
+
+# Builds Vera.exe on Windows, checks that it starts, and (when given a version)
+# publishes Vera-windows.zip as a GitHub release.
+#   Actions tab > "windows app" > Run workflow, version e.g. v0.2.0
+#   or push a tag: git tag v0.2.0 && git push origin v0.2.0
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version, e.g. v0.2.0. Leave empty to only build."
+        required: false
+        default: ""
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install
+        run: pip install -r requirements.txt pyinstaller
+      - name: Build
+        run: pyinstaller packaging/vera.spec --noconfirm
+      - name: Check the dashboard renders
+        run: dist\Vera\Vera.exe --check
+      - name: Check Vera.exe starts and serves
+        shell: pwsh
+        run: |
+          $env:LOCALAPPDATA = "$env:RUNNER_TEMP\vera-data"
+          $p = Start-Process dist\Vera\Vera.exe -ArgumentList "--demo","--no-browser","--port","8765" -PassThru -NoNewWindow `
+            -RedirectStandardOutput "$env:RUNNER_TEMP\out.txt" -RedirectStandardError "$env:RUNNER_TEMP\err.txt"
+          $ok = $false
+          foreach ($i in 1..60) {
+            try {
+              if ((Invoke-WebRequest http://127.0.0.1:8765/_stcore/health -UseBasicParsing -TimeoutSec 2).StatusCode -eq 200) { $ok = $true; break }
+            } catch {}
+            Start-Sleep -Seconds 2
+          }
+          Get-Content "$env:RUNNER_TEMP\out.txt", "$env:RUNNER_TEMP\err.txt" -ErrorAction SilentlyContinue
+          Stop-Process -Id $p.Id -Force
+          if (-not $ok) { throw "Vera.exe didn't start serving" }
+      - name: Zip
+        shell: pwsh
+        run: Compress-Archive -Path dist\Vera -DestinationPath Vera-windows.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Vera-windows
+          path: Vera-windows.zip
+      - name: Publish the release
+        if: github.ref_type == 'tag' || inputs.version != ''
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_type == 'tag' && github.ref_name || inputs.version }}
+        run: gh release create "$TAG" Vera-windows.zip --target "$GITHUB_SHA" --title "Vera $TAG" --notes-file packaging/release-notes.md

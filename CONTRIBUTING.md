@@ -46,6 +46,13 @@ python -m pytest -q
 
 If you changed the UI, run `python launch.py --demo` and click through the pages you touched.
 
+## Releasing the Windows app
+
+`packaging/` holds the PyInstaller recipe (`vera.spec`) and what `Vera.exe` runs (`vera_entry.py`).
+To publish a release, open the **Actions** tab, pick **windows app**, click **Run workflow**
+and give a version such as `v0.2.0`. It builds `Vera.exe` on Windows, checks that it starts,
+and attaches `Vera-windows.zip` to a new release. If you add a module, add it to `MODULES` in `vera.spec`.
+
 ## Adding a skill
 
 Create `skills/<name>/SKILL.md` with a `name` and a double-quoted
